@@ -111,6 +111,20 @@ test('failed deletion marks inspection and does not restore an active site confi
   assert.equal((await manager.list())[0].state,'needs_inspection');
   assert.match(await readFile(join(options.nginx,`devone-${site.id}.conf`),'utf8'),/return 410/);
 }));
+test('interrupted delete can be retried from needs_inspection after the disabled config is installed',async()=>fixture(async(manager,options)=>{
+  const site=await manager.create({domain:'retry-delete.example.com',webServer:'nginx'});
+  const original=options.command;let failOnce=true;
+  options.command=async(command,args)=>{
+    if(command==='userdel'&&failOnce){failOnce=false;throw new Error('transient userdel failure');}
+    return original(command,args);
+  };
+  manager=new SiteManager(options);
+  await assert.rejects(manager.action({siteId:site.id,action:'delete',expectedRevision:1,confirmDomain:site.domain}),/requires_inspection/);
+  assert.equal((await manager.list())[0].state,'needs_inspection');
+  const result=await manager.action({siteId:site.id,action:'delete',expectedRevision:1,confirmDomain:site.domain});
+  assert.equal(result.deleted,site.id);
+  assert.equal((await manager.list()).length,0);
+}));
 test('HTTPS uses derived Certbot targets, validates consent and can disable without deleting certificates',async()=>fixture(async(manager,options,commands)=>{
   const site=await manager.create({domain:'tls.example.com',webServer:'nginx'});
   await assert.rejects(manager.tls({siteId:site.id,action:'issue',expectedRevision:1,email:'owner@example.com'}),/invalid_tls_consent/);
