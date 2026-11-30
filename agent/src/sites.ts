@@ -724,14 +724,7 @@ export class SiteManager {
     const handle = await open(destination,constants.O_RDONLY | constants.O_NOFOLLOW);
     let previous: string;
     try {const stat=await handle.stat();if(!stat.isFile() || stat.nlink !== 1 || stat.size > 65536 || (this.options.requireRoot !== false && stat.uid !== 0)) throw new Error('unsafe_site_config');previous=await handle.readFile('utf8');}finally{await handle.close();}
-    if (!site.configHash || this.digest(previous) !== site.configHash) {
-        // A prior delete attempt may have deliberately replaced the tracked
-        // server block with the disabled/410 configuration before failing.
-        // Permit only that exact generated configuration during delete recovery.
-        const expectedRecovery = body.action === 'delete' && site.state === 'needs_inspection'
-          ? this.configuration({...site,state:'disabled',tls:false}) : null;
-        if (expectedRecovery === null || previous !== expectedRecovery) throw new Error('site_config_changed');
-      }
+    if (!site.configHash || this.digest(previous) !== site.configHash) throw new Error('site_config_changed');
     const before={...site};site.state='updating';await this.save(sites);
     try {
       // Include a challenge location before requesting, without changing other
@@ -860,7 +853,13 @@ export class SiteManager {
         if (!stat.isFile() || stat.nlink !== 1 || stat.size > 65536 || (this.options.requireRoot !== false && stat.uid !== 0)) throw new Error('unsafe_site_config');
         previous = await handle.readFile('utf8');
       } finally { await handle.close(); }
-      if (!site.configHash || this.digest(previous) !== site.configHash) throw new Error('site_config_changed');
+      if (!site.configHash || this.digest(previous) !== site.configHash) {
+        // A failed delete may have left the exact generated disabled/410
+        // configuration in place. Accept only that known recovery state.
+        const expectedRecovery = body.action === 'delete' && site.state === 'needs_inspection'
+          ? this.configuration({...site,state:'disabled',tls:false}) : null;
+        if (expectedRecovery === null || previous !== expectedRecovery) throw new Error('site_config_changed');
+      }
       if (body.action === 'update') {
         const effective = await this.command('nginx',['-T']);
         // NGINX -T identifies each source file; exclude only the tracked one.
