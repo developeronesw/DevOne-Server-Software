@@ -65,6 +65,10 @@ async function fixture(scenario='success'){
    await writeFile(join(privateDir,'media/one.mp3'),'keep-media');
    await writeFile(join(privateDir,'schema-marker'),'previous-schema');
   },
+  // This fixture tests update staging/rollback, not the live HTTP bootstrap.
+  // Keep the initial install deterministic and offline; the health callback
+  // below is the explicit test double for the installed application.
+  soundwerksBootstrap:async()=>{},
   soundwerksHealth:async()=>{},
   soundwerksUpdateWorker:async(site,stage,privateDir,backup,target,mode)=>{
    actions.push(['worker',mode]);
