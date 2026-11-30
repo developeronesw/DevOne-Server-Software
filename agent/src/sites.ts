@@ -724,7 +724,14 @@ export class SiteManager {
     const handle = await open(destination,constants.O_RDONLY | constants.O_NOFOLLOW);
     let previous: string;
     try {const stat=await handle.stat();if(!stat.isFile() || stat.nlink !== 1 || stat.size > 65536 || (this.options.requireRoot !== false && stat.uid !== 0)) throw new Error('unsafe_site_config');previous=await handle.readFile('utf8');}finally{await handle.close();}
-    if (!site.configHash || this.digest(previous) !== site.configHash) throw new Error('site_config_changed');
+    if (!site.configHash || this.digest(previous) !== site.configHash) {
+        // A prior delete attempt may have deliberately replaced the tracked
+        // server block with the disabled/410 configuration before failing.
+        // Permit only that exact generated configuration during delete recovery.
+        const expectedRecovery = body.action === 'delete' && site.state === 'needs_inspection'
+          ? this.configuration({...site,state:'disabled',tls:false}) : null;
+        if (expectedRecovery === null || previous !== expectedRecovery) throw new Error('site_config_changed');
+      }
     const before={...site};site.state='updating';await this.save(sites);
     try {
       // Include a challenge location before requesting, without changing other
@@ -798,7 +805,7 @@ export class SiteManager {
     const body = input as {siteId?:unknown;action?:unknown;expectedRevision?:unknown;domain?:unknown;aliases?:unknown;confirmDomain?:unknown} | null;
     if (!body || typeof body.siteId !== 'string' || !['update','disable','enable','delete','start','stop'].includes(body.action as string) || !Number.isSafeInteger(body.expectedRevision)) throw new Error('invalid_site_action');
     const sites = await this.registry(), site = sites.find(site=>site.id === body.siteId);
-    if (!site || !['ready','disabled'].includes(site.state)) throw new Error('site_not_ready');
+    if (!site || (!['ready','disabled'].includes(site.state) && !(body.action === 'delete' && site.state === 'needs_inspection'))) throw new Error('site_not_ready');
     if ((site.revision ?? 1) !== body.expectedRevision) throw new Error('site_revision_conflict');
     if(body.action==='start'||body.action==='stop'){
       if(!['node','python','container'].includes(site.siteType??'')||site.state!=='ready')throw Error('site_runtime_not_available');
@@ -901,7 +908,12 @@ export class SiteManager {
         // userdel refuses an account with running processes. No force or -r:
         // contents are purged by the unprivileged worker; root only uses rmdir.
         destructiveStarted = true;
-        await this.command('userdel',[site.user]);
+        const currentIdentity = (await this.command('getent',['passwd',site.user]).catch(()=>'' )).trim();
+        if (currentIdentity) {
+          const fields=currentIdentity.split(':');
+          if(fields[0]!==site.user||Number(fields[2])!==site.uid||Number(fields[3])!==site.gid||fields[5]!==home||fields[6]!=='/usr/sbin/nologin') throw new Error('site_identity_changed');
+          await this.command('userdel',[site.user]);
+        }
         await this.invokeWorker(site,{operation:'purge',path:''});
         await rmdir(join(home,'public'));await rmdir(home);
         if(site.certificateIssued || site.tls) await this.command('certbot',['delete','--cert-name',`devone-${site.id}`,'--non-interactive']);
